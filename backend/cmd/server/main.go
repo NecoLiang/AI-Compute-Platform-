@@ -20,6 +20,7 @@ import (
 	"tokenfactory/internal/invoice"
 	"tokenfactory/internal/modeldeploy"
 	"tokenfactory/internal/notification"
+	"tokenfactory/internal/opsmail"
 	"tokenfactory/internal/payment"
 	"tokenfactory/internal/scheduler"
 	"tokenfactory/internal/sms"
@@ -347,6 +348,14 @@ func main() {
 	//   C-06      吊销过期访问凭证        —— 否则凭证永不过期
 	//   REQ-A-023 关闭超时未支付订单并释放余量 —— 否则余量被永久锁死
 	//   REQ-A-043 租期到期置完成并释放余量     —— 否则卡永远不回到可售池
+	opsMail, err := opsmail.New(opsmail.Config(cfg.Mail))
+	if err != nil {
+		slog.Error("configure ops mail", "error", err)
+		os.Exit(1)
+	}
+	if opsMail == nil {
+		slog.Warn("运营待办邮件提醒未启用", "补充方式", "配置 mail.* / MAIL_* 环境变量")
+	}
 	stopJobs := make(chan struct{})
 	runJobs := func() {
 		if n, err := computeSvc.ProcessQualificationExpiries(); err != nil {
@@ -367,6 +376,11 @@ func main() {
 			slog.Error("关闭超时未支付订单失败", "error", err)
 		} else if n > 0 {
 			slog.Info("已关闭超时未支付订单并释放余量", "count", n)
+		}
+		if n, err := opsMail.Run(sqlDB); err != nil {
+			slog.Error("运营待办邮件发送失败, 下一轮重试", "error", err)
+		} else if n > 0 {
+			slog.Info("已发送运营待办邮件", "items", n)
 		}
 		if n, err := computeSvc.AutoConfirmDeliveries(); err != nil {
 			slog.Error("自动确认超期未签收订单失败", "error", err)
