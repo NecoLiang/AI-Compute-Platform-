@@ -94,3 +94,14 @@ yeepay:
   netin_settle_product: ""
   netin_settle_fee: ""
   netin_share_scene: ""
+
+mail:
+  # 运营待办邮件提醒: 每 5 分钟汇总新出现的待处理事项(供给方入驻申请、企业认证、商品上架审核、退款申请、开票、工单、线索)
+  # 发到 ops_to。host/username/password/ops_to 要么全空(不启用), 要么全配。阿里企业邮箱: smtp.qiye.aliyun.com:465。
+  host: ""
+  port: 0                   # 留空 465(SMTP over TLS)
+  username: ""              # 发信邮箱账号
+  password: ""              # 敏感! 生产从环境变量 MAIL_PASSWORD 注入
+  from: ""                  # 留空用 username
+  ops_to: ""                # 运营收件人, 逗号分隔
+  site_url: ""              # 邮件内链接前缀, 留空 https://omnisline.com

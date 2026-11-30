@@ -19,6 +19,7 @@ type Config struct {
 	AI         AIConfig
 	WeChat     WeChatConfig
 	Yeepay     YeepayConfig
+	Mail       MailConfig
 	Fleet      FleetConfig
 	AccessGW   AccessGWConfig
 }
@@ -40,6 +41,18 @@ type YeepayConfig struct {
 	NetInSettleProduct string
 	NetInSettleFee     string
 	NetInShareScene    string
+}
+
+// MailConfig 运营待办邮件提醒(internal/opsmail)。host/username/password/ops_to 要么全空(不启用), 要么全配;
+// 密码从环境变量 MAIL_PASSWORD 注入, 不进仓库。
+type MailConfig struct {
+	Host     string
+	Port     int
+	Username string
+	Password string
+	From     string
+	OpsTo    string
+	SiteURL  string
 }
 
 type WeChatConfig struct {
@@ -180,6 +193,12 @@ func Load(path string) (*Config, error) {
 			NetInSettleProduct: strings.TrimSpace(v.GetString("yeepay.netin_settle_product")),
 			NetInSettleFee:     strings.TrimSpace(v.GetString("yeepay.netin_settle_fee")),
 			NetInShareScene:    strings.TrimSpace(v.GetString("yeepay.netin_share_scene")),
+		},
+		Mail: MailConfig{
+			Host: strings.TrimSpace(v.GetString("mail.host")), Port: v.GetInt("mail.port"),
+			Username: strings.TrimSpace(v.GetString("mail.username")), Password: strings.TrimSpace(v.GetString("mail.password")),
+			From: strings.TrimSpace(v.GetString("mail.from")), OpsTo: strings.TrimSpace(v.GetString("mail.ops_to")),
+			SiteURL: strings.TrimSpace(v.GetString("mail.site_url")),
 		},
 		Blockchain: BlockchainConfig{
 			GatewayURL:  v.GetString("blockchain.gateway_url"),
