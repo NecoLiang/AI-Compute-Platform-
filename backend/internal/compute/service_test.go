@@ -735,3 +735,20 @@ func TestValidateDeliverInfoByOrderType(t *testing.T) {
 		t.Fatal("outright without handover note must be rejected")
 	}
 }
+
+// 买断订单确认验收即交易完成, 不再提供自助退款; 租赁订单使用中仍可申请。
+func TestBuyerCanRequestRefund(t *testing.T) {
+	perpetual, hourly := PricingPerpetual, PricingHourly
+	for _, tc := range []struct {
+		status string
+		mode   *string
+		want   bool
+	}{
+		{"paid", &perpetual, true}, {"provisioning", &perpetual, true}, {"active", &perpetual, false},
+		{"active", &hourly, true}, {"active", nil, true}, {"completed", &hourly, false}, {"refunding", &hourly, false},
+	} {
+		if got := buyerCanRequestRefund(&Order{Status: tc.status, PricingMode: tc.mode}); got != tc.want {
+			t.Fatalf("status=%s mode=%v: got %v want %v", tc.status, tc.mode, got, tc.want)
+		}
+	}
+}

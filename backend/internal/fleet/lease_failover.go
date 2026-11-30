@@ -61,7 +61,7 @@ func (o failoverOutcome) notify(s *Service, lastErr string) {
 		slog.Warn("托管开通重试耗尽, 已换节点重新分配", "lease_no", o.lease.LeaseNo, "order_no", o.order.OrderNo,
 			"old_node", o.oldNode, "new_node", o.newNode, "error", lastErr)
 		s.notify(o.supplierID, "托管租约开通失败",
-			fmt.Sprintf("租约 %s 在节点 #%d 开通多次失败(%s), 已改由其他节点交付。请检查该节点状态。", o.lease.LeaseNo, o.oldNode, truncate(lastErr, 200)),
+			fmt.Sprintf("租约 %s 在节点 #%d 开通多次失败(%s), 已改由其他节点交付。该节点已暂停接单, 请排查后在节点页恢复接单。", o.lease.LeaseNo, o.oldNode, truncate(lastErr, 200)),
 			o.oldNode)
 	case "restart_failed":
 		slog.Error("运营告警: restart 续租重新开通失败, 续租单已取消并将自动退款", "lease_no", o.lease.LeaseNo,
@@ -79,7 +79,7 @@ func (o failoverOutcome) notify(s *Service, lastErr string) {
 			fmt.Sprintf("订单 %s 开通失败, 订单已取消, 已支付款项将原路全额退回。给您带来不便深表歉意。", o.order.OrderNo),
 			"/console/buyer/orders/"+o.order.OrderNo)
 		s.notify(o.supplierID, "托管租约开通失败",
-			fmt.Sprintf("租约 %s(订单 %s)在节点 #%d 开通失败(%s), 订单已取消。请检查该节点状态。",
+			fmt.Sprintf("租约 %s(订单 %s)在节点 #%d 开通失败(%s), 订单已取消。该节点已暂停接单, 请排查后在节点页恢复接单。",
 				o.lease.LeaseNo, o.order.OrderNo, o.oldNode, truncate(lastErr, 200)), o.oldNode)
 	}
 }
@@ -145,6 +145,11 @@ func (s *Service) provisionFailover(pl LeaseProvisionPayload, taskNode int64, la
 			return s.recomputeStockTx(tx, l.ProductID)
 		}
 		if err := s.releaseOldNodeTx(tx, l, lastErr); err != nil {
+			return err
+		}
+		// 探活只做只读检查, 证明不了节点能跑 GPU 容器、端口对公网可达; 付费订单在这台节点上开通重试耗尽说明它交付不了,
+		// 暂停接单(schedulable=0), 否则下一位买家会被分到同一台机器重复失败。供给方排查后在节点页恢复接单。
+		if _, err := tx.Exec(`UPDATE supplier_nodes SET schedulable=0 WHERE id=? AND schedulable=1`, l.NodeID); err != nil {
 			return err
 		}
 		plan, err := s.repo.leaseNightPlan(tx, l.ID)

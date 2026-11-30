@@ -1158,7 +1158,9 @@ func validateOrderParams(p *Product, price PriceQuote, quantity, duration int, c
 	if opts := p.SplitOptions(); opts != nil {
 		// 托管分卡商品: 可选卡数集合代替起订量(docs/26 §26.5.1/§26.7); 能否成交以同机卡槽预留为准,
 		// 不按派生库存 stock 预判(stock 是全商品空闲卡合计, 不代表单机余量)。
-		if !containsInt(opts, quantity) {
+		// 整机卡数(max_free_per_node)始终可选: 不支持磁盘配额的节点只能整机出租, 其卡数可能不在平台分卡集合内。
+		whole := p.MaxFreePerNode != nil && *p.MaxFreePerNode > 0 && quantity == *p.MaxFreePerNode
+		if !whole && !containsInt(opts, quantity) {
 			return 0, 0, fmt.Errorf("所选卡数 %d 不在该商品可选卡数 %s 内", quantity, FormatCardSplitOptions(opts))
 		}
 	} else {
@@ -1591,6 +1593,21 @@ func (s *Service) GetBuyerOrderDetail(buyerID int64, orderNo string) (*BuyerOrde
 	return detail, nil
 }
 
+// buyerCanRequestRefund 买家可自助申请退款的订单: 已付款待交付、待确认, 以及使用中的租赁订单。
+// 买断(永久使用权)订单确认验收即交易完成, 之后的争议走工单由运营处理, 不再提供自助退款入口。
+func buyerCanRequestRefund(o *Order) bool {
+	switch o.Status {
+	case "paid", "provisioning":
+		return true
+	case "active":
+		return o.PricingMode == nil || *o.PricingMode != PricingPerpetual
+	}
+	return false
+}
+
+// AutoConfirmAfter 人工交付订单: 供给方提交交付后买家超过该时长未确认, 系统自动确认签收/验收。
+const AutoConfirmAfter = 7 * 24 * time.Hour
+
 func buyerOrderActions(order *Order, product *Product, delivery *OrderDelivery) BuyerOrderActions {
 	if order == nil || product == nil {
 		return BuyerOrderActions{}
@@ -1599,7 +1616,7 @@ func buyerOrderActions(order *Order, product *Product, delivery *OrderDelivery) 
 		CanConfirm: order.Status == "provisioning" && delivery != nil &&
 			delivery.AccessStatus == AccessStatusGenerated && !delivery.ConfirmedByBuyer,
 		CanRenew:  false,
-		CanRefund: order.Status == "active" || order.Status == "paid" || order.Status == "provisioning",
+		CanRefund: buyerCanRequestRefund(order),
 		CanViewCredential: delivery != nil && delivery.AccessValueEncrypted != "" &&
 			(delivery.AccessStatus == AccessStatusGenerated || delivery.AccessStatus == AccessStatusDelivered),
 	}
@@ -1882,9 +1899,9 @@ func (s *Service) DeliverWithAccess(supplierID int64, orderNo string, info Deliv
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	deliveredMsg := fmt.Sprintf("您的订单 %s 已交付并生成访问凭证, 请前往订单详情确认签收。", orderNo)
+	deliveredMsg := fmt.Sprintf("您的订单 %s 已交付并生成访问凭证, 请前往订单详情确认签收; 7 天内未确认将自动确认。", orderNo)
 	if pricingMode == PricingPerpetual {
-		deliveredMsg = fmt.Sprintf("您的买断订单 %s 供给方已提交交割信息, 请前往订单详情查看并在收到设备后确认验收。", orderNo)
+		deliveredMsg = fmt.Sprintf("您的买断订单 %s 供给方已提交交割信息, 请前往订单详情查看并在收到设备后确认验收; 7 天内未确认将自动确认, 有问题请及时申请退款或提交工单。", orderNo)
 	}
 	s.notify(o.BuyerID, "订单已交付", deliveredMsg, "/console/buyer/orders/"+orderNo)
 
@@ -2296,7 +2313,10 @@ func (s *Service) RequestRefund(buyerID int64, orderNo string) error {
 		if lease.ID != o.ID {
 			return fmt.Errorf("%w，请在本次续租订单 %s 申请退款", ErrRenewalConflict, lease.OrderNo)
 		}
-		if o.Status != "active" && o.Status != "paid" && o.Status != "provisioning" {
+		if !buyerCanRequestRefund(o) {
+			if o.Status == "active" {
+				return fmt.Errorf("买断订单已确认验收, 交易已完成; 如有问题请提交工单由平台处理")
+			}
 			return fmt.Errorf("invalid status transition")
 		}
 		if err := s.cancelPendingRenewalsTx(tx, o.ID); err != nil {
@@ -2307,6 +2327,104 @@ func (s *Service) RequestRefund(buyerID int64, orderNo string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// AdminRejectRefund 运营驳回买家的退款申请: 订单从 refunding 回到申请前所处的阶段(按交付事实推断:
+// 已确认 → active, 已交付待确认 → provisioning, 否则 paid), 供给方结算不再被挂起。仅人工交付订单;
+// 托管订单的退款牵涉租约与卡槽, 由运营关单/全额退款处理。
+func (s *Service) AdminRejectRefund(operatorID int64, orderNo, reason, ip string) error {
+	reason = strings.TrimSpace(reason)
+	if operatorID <= 0 {
+		return fmt.Errorf("无权操作订单")
+	}
+	if len([]rune(reason)) < 2 || len([]rune(reason)) > 200 {
+		return fmt.Errorf("请填写驳回原因(2-200 字)")
+	}
+	tx, err := s.db.Beginx()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	o, _, renewal, err := s.repo.LockOrderFamilyTx(tx, orderNo)
+	if err != nil {
+		return err
+	}
+	if o == nil {
+		return fmt.Errorf("order not found")
+	}
+	if o.Status != "refunding" {
+		return errcode.New(errcode.Conflict, "该订单没有待处理的退款申请")
+	}
+	if renewal != nil || o.FulfillmentMode == FulfillmentManaged {
+		return errcode.New(errcode.Conflict, "续租订单与平台托管订单的退款申请不支持驳回, 请执行退款或关闭订单")
+	}
+	var refundStarted int
+	if err := tx.Get(&refundStarted, `SELECT COUNT(*) FROM payments WHERE order_no=? AND refund_status IN ('processing','success')`, orderNo); err != nil {
+		return err
+	}
+	if refundStarted > 0 {
+		return errcode.New(errcode.Conflict, "该订单的退款已提交易宝, 不能驳回")
+	}
+	d, err := s.repo.GetDeliveryByOrder(o.ID)
+	if err != nil {
+		return err
+	}
+	to := "paid"
+	switch {
+	case d != nil && d.ConfirmedByBuyer:
+		to = "active"
+	case d != nil && d.AccessStatus == AccessStatusGenerated:
+		to = "provisioning"
+	}
+	res, err := tx.Exec(`UPDATE orders SET status=? WHERE id=? AND status='refunding'`, to, o.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return errcode.New(errcode.Conflict, "订单状态已变化, 请刷新后重试")
+	}
+	// 运营此前若已点过"执行退款"但尚未提交易宝(pending/failed), 一并撤销排队。
+	if _, err := tx.Exec(`UPDATE payments SET refund_status=NULL, refund_reason='' WHERE order_no=? AND refund_status IN ('pending','failed')`, orderNo); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO audit_logs (operator_id,action,target_type,target_id,before_value,after_value,ip) VALUES (?,'reject_refund','order',?,?,?,?)`,
+		operatorID, o.ID, "refunding", to+": "+reason, ip); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.notify(o.BuyerID, "退款申请未通过", fmt.Sprintf("您的订单 %s 的退款申请未通过: %s。如有疑问请提交工单。", orderNo, reason),
+		"/console/buyer/orders/"+orderNo)
+	return nil
+}
+
+// AutoConfirmDeliveries 人工交付订单超过 AutoConfirmAfter 买家仍未确认: 系统代为确认(与买家确认同一路径),
+// 否则订单永远停在待确认、款项永远托管, 已交付的供给方无从结算。返回处理条数。
+func (s *Service) AutoConfirmDeliveries() (int, error) {
+	var rows []struct {
+		OrderNo string `db:"order_no"`
+		BuyerID int64  `db:"buyer_id"`
+	}
+	if err := s.db.Select(&rows, `SELECT o.order_no, o.buyer_id FROM orders o JOIN order_deliveries d ON d.order_id=o.id
+		WHERE o.status='provisioning' AND COALESCE(o.fulfillment_mode,'manual')<>'managed'
+		AND d.access_status='generated' AND d.confirmed_by_buyer=0 AND d.created_at < ? ORDER BY d.created_at LIMIT 200`,
+		time.Now().Add(-AutoConfirmAfter)); err != nil {
+		return 0, err
+	}
+	n := 0
+	var firstErr error
+	for _, r := range rows {
+		if err := s.ConfirmDelivery(r.BuyerID, r.OrderNo); err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("自动确认 %s: %w", r.OrderNo, err)
+			}
+			continue
+		}
+		n++
+		s.notifyOrderEvent(r.OrderNo, "订单已自动确认", fmt.Sprintf("订单 %s 交付后 7 天内未确认, 系统已自动确认。", r.OrderNo))
+	}
+	return n, firstErr
 }
 
 // CompleteRefund 退款完成: 归还余量 + 吊销访问凭证 (C-06, REQ-A-012)。

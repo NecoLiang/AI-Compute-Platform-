@@ -162,7 +162,8 @@ func TestProvisionRetryThenReallocateThenFail(t *testing.T) {
 	require.NoError(t, jsonUnmarshal(next.Payload, &np))
 	assert.True(t, np.Reallocated)
 	stock, _ = leaseStock(t, db)
-	assert.Equal(t, 8, stock, "原节点 4 卡 draining 待清理 + 新节点 4 卡 reserved")
+	assert.Equal(t, 4, stock, "原节点开通失败已暂停接单, 其空闲卡不再计入库存; 新节点 4 卡 reserved、4 卡空闲")
+	assert.Equal(t, 1, countRows(t, db, `SELECT COUNT(*) FROM supplier_nodes WHERE schedulable=0`), "交付不了付费订单的节点暂停接单")
 	assert.Equal(t, 1, countRows(t, db, `SELECT COUNT(*) FROM notifications WHERE user_id=20 AND title='托管租约开通失败'`))
 
 	// 死信的开通任务不可手动重试。
@@ -191,8 +192,8 @@ func TestProvisionRetryThenReallocateThenFail(t *testing.T) {
 		"原节点残留仍等 CleanupOnly purge(T-087)清理")
 	assert.Equal(t, 0, countRows(t, db, `SELECT COUNT(*) FROM node_tasks WHERE lease_id=? AND kind='provision' AND state='pending'`, l.ID))
 	stock, _ = leaseStock(t, db)
-	assert.Equal(t, 12, stock)
-	assert.Equal(t, realFree(t, db), stock)
+	assert.Equal(t, 0, stock, "两台节点都开通失败, 均已暂停接单")
+	assert.Equal(t, 2, countRows(t, db, `SELECT COUNT(*) FROM supplier_nodes WHERE schedulable=0`))
 	assert.Equal(t, 1, countRows(t, db, `SELECT COUNT(*) FROM notifications WHERE user_id=21 AND title='算力开通失败, 将全额退款'`))
 	assert.Equal(t, 2, countRows(t, db, `SELECT COUNT(*) FROM notifications WHERE user_id=20 AND title='托管租约开通失败'`))
 }
@@ -221,7 +222,8 @@ func TestProvisionDeadNoOtherNodeFailsDirectly(t *testing.T) {
 	assert.Equal(t, 0, countRows(t, db, `SELECT COUNT(*) FROM gpu_slots WHERE lease_id IS NOT NULL`))
 	assert.Equal(t, 0, countRows(t, db, `SELECT COUNT(*) FROM node_tasks WHERE kind='purge'`), "未建容器无需清理")
 	stock, _ := leaseStock(t, db)
-	assert.Equal(t, 8, stock)
+	assert.Equal(t, 0, stock, "唯一节点开通失败后暂停接单, 不再让下一位买家重复失败")
+	assert.Equal(t, 1, countRows(t, db, `SELECT COUNT(*) FROM supplier_nodes WHERE schedulable=0`))
 }
 
 func TestProvisionDeadAbandonedWhenOrderChanged(t *testing.T) {

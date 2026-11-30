@@ -543,7 +543,7 @@ func (s *Service) trySplit(orderNo string) error {
 		{LedgerNo: ledgerNo, Amount: supplier.Amount, Desc: "算力订单 " + orderNo + " 供给方结算"},
 	}})
 	if err != nil {
-		if bizCode(err) != "" {
+		if rejected(err) {
 			return s.applyDivideResult(orderNo, requestID, &DivideResult{Status: "FAIL"}, err.Error())
 		}
 		return err // 结果不明: 保持 processing, 定时任务按请求号查询
@@ -685,7 +685,7 @@ func (s *Service) submitRefund(orderNo string) (string, error) {
 	}
 	result, err := s.yeepay.Refund(RefundOrder{OrderNo: orderNo, RequestID: requestID, Amount: amount, Reason: pay.RefundReason, DivideBack: back})
 	if err != nil {
-		if bizCode(err) != "" {
+		if rejected(err) {
 			return "failed", s.applyRefundResult(&RefundResult{OrderNo: orderNo, RequestID: requestID, Status: "FAILED", FailReason: err.Error()})
 		}
 		return "processing", err
@@ -864,10 +864,11 @@ func (s *Service) syncDivides() error {
 
 func (s *Service) runSplits() error {
 	var nos []string
-	if err := s.db.Select(&nos, `SELECT DISTINCT s.order_no FROM settlements s
+	if err := s.db.Select(&nos, `SELECT s.order_no FROM settlements s
 		JOIN payments p ON p.order_no=s.order_no AND p.status='paid'
 		WHERE s.payee_type='supplier' AND p.cleared_at IS NOT NULL AND p.refund_status IS NULL
-		AND (s.status='pending' OR (s.status='failed' AND s.updated_at < NOW() - INTERVAL 1 HOUR)) LIMIT 200`); err != nil {
+		AND (s.status='pending' OR (s.status='failed' AND s.updated_at < NOW() - INTERVAL 1 HOUR))
+		GROUP BY s.order_no ORDER BY MIN(s.updated_at) LIMIT 500`); err != nil {
 		return err
 	}
 	return eachOrder(nos, s.trySplit)
@@ -965,6 +966,8 @@ type OnboardStatus struct {
 	ApplicationStatus string  `json:"application_status"`
 	MerchantNo        *string `json:"merchant_no"`
 	AuditOpinion      string  `json:"audit_opinion"`
+	// SignURL 易宝要求电子签约时的签约链接(仅 AGREEMENT_SIGNING 阶段下发)。
+	SignURL string `json:"sign_url,omitempty"`
 	// Prefill 平台已审核的企业资料, 供进件表单预填(仅未开通时下发)。
 	Prefill *OnboardPrefill `json:"prefill,omitempty"`
 }
@@ -980,6 +983,9 @@ func onboardView(m *Merchant) *OnboardStatus {
 		return &OnboardStatus{Status: "not_started"}
 	}
 	view := &OnboardStatus{Status: "pending", ApplicationStatus: m.ApplicationStatus, MerchantNo: m.MerchantNo, AuditOpinion: m.AuditOpinion}
+	if m.ApplicationStatus == "AGREEMENT_SIGNING" && m.NetInURL != nil {
+		view.SignURL = *m.NetInURL
+	}
 	switch m.ApplicationStatus {
 	case "COMPLETED":
 		view.Status = "completed"
@@ -1199,8 +1205,14 @@ func (s *Service) applyNetIn(r *NetInResult) error {
 		}
 		merchantNo = &r.MerchantNo
 	}
-	_, err := s.db.Exec(`UPDATE yeepay_merchants SET application_status=?,merchant_no=COALESCE(?,merchant_no),audit_opinion=?
-		WHERE request_no=? AND application_status<>'COMPLETED'`, r.ApplicationStatus, merchantNo, truncateRunes(r.AuditOpinion, 500), r.RequestNo)
+	// 需电子签约时(AGREEMENT_SIGNING)易宝下发签约链接, 存下来给供给方; 仅接受 https。
+	var signURL *string
+	if u, perr := url.Parse(r.NetInURL); perr == nil && u.Scheme == "https" && u.Host != "" {
+		signURL = &r.NetInURL
+	}
+	_, err := s.db.Exec(`UPDATE yeepay_merchants SET application_status=?,merchant_no=COALESCE(?,merchant_no),audit_opinion=?,
+		netin_url=COALESCE(?,netin_url)
+		WHERE request_no=? AND application_status<>'COMPLETED'`, r.ApplicationStatus, merchantNo, truncateRunes(r.AuditOpinion, 500), signURL, r.RequestNo)
 	return err
 }
 
@@ -1225,6 +1237,14 @@ func (s *Service) BindMerchant(operatorID, userID int64, merchantNo string) erro
 		return err
 	}
 	defer tx.Rollback()
+	// merchant_no 有唯一键: 不先查的话 ON DUPLICATE KEY 会改到已持有该商编的另一位供给方的记录上并报成功。
+	var holder int64
+	switch err := tx.Get(&holder, "SELECT user_id FROM yeepay_merchants WHERE merchant_no=? FOR UPDATE", merchantNo); {
+	case err == nil && holder != userID:
+		return fmt.Errorf("商编 %s 已绑定给其他供给方(用户 %d)", merchantNo, holder)
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return err
+	}
 	if _, err := tx.Exec(`INSERT INTO yeepay_merchants (user_id,request_no,merchant_no,application_status,bound_by) VALUES (?,?,?,'COMPLETED',?)
 		ON DUPLICATE KEY UPDATE merchant_no=VALUES(merchant_no),application_status='COMPLETED',bound_by=VALUES(bound_by),audit_opinion=''`,
 		userID, "MANUAL"+strconv.FormatInt(userID, 10), merchantNo, operatorID); err != nil {

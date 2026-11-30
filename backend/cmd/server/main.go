@@ -368,6 +368,11 @@ func main() {
 		} else if n > 0 {
 			slog.Info("已关闭超时未支付订单并释放余量", "count", n)
 		}
+		if n, err := computeSvc.AutoConfirmDeliveries(); err != nil {
+			slog.Error("自动确认超期未签收订单失败", "error", err)
+		} else if n > 0 {
+			slog.Info("已自动确认超期未签收订单", "count", n)
+		}
 		if n, err := computeSvc.CompleteExpiredLeases(); err != nil {
 			slog.Error("处理到期租约失败", "error", err)
 		} else if n > 0 {

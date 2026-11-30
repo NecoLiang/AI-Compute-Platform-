@@ -273,6 +273,13 @@ func (e *YeepayBizError) Error() string {
 	return fmt.Sprintf("易宝%s失败: %s %s", e.Op, e.Code, e.Message)
 }
 
+// rejected 易宝明确没有受理本次请求: 业务拒绝(YeepayBizError)或网关层拒绝(YopError, 如签名/参数/无接口权限)。
+// 与"结果不明"(超时、连接中断)区分: 明确被拒的分账/退款应落为失败并走重试, 不能永远停在处理中。
+func rejected(err error) bool {
+	var gw *YopError
+	return bizCode(err) != "" || errors.As(err, &gw)
+}
+
 func bizCode(err error) string {
 	var biz *YeepayBizError
 	if errors.As(err, &biz) {
@@ -649,10 +656,20 @@ type netInPayload struct {
 	MerchantNo        string `json:"merchantNo"`
 	AuditOpinion      string `json:"auditOpinion"`
 	NetInURL          string `json:"netInUrl"`
+	ElecSignURL       string `json:"elecSignUrl"`
 }
 
 func (p netInPayload) result() *NetInResult {
-	return &NetInResult{RequestNo: p.RequestNo, ApplicationStatus: p.ApplicationStatus, MerchantNo: p.MerchantNo, AuditOpinion: nullText(p.AuditOpinion), NetInURL: p.NetInURL}
+	return &NetInResult{RequestNo: p.RequestNo, ApplicationStatus: p.ApplicationStatus, MerchantNo: p.MerchantNo, AuditOpinion: nullText(p.AuditOpinion), NetInURL: firstNonEmpty(nullText(p.ElecSignURL), p.NetInURL)}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // DecryptNotify 解密并验签异步通知; 未接入时一律拒绝。
