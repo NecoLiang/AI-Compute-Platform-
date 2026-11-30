@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -86,6 +87,7 @@ func (h *Handler) RegisterAdminRoutes(r *gin.RouterGroup) {
 	r.GET("/admin/orders", h.AdminListOrders)
 	r.PATCH("/admin/orders/:id/status", h.AdminUpdateOrderStatus)
 	r.POST("/admin/orders/:id/unfreeze", h.AdminUnfreezeOrder)
+	r.POST("/admin/orders/:id/refund/reject", h.AdminRejectRefund)
 	r.POST("/admin/resource-syncs/active", h.ActiveResourceSync)
 }
 
@@ -848,6 +850,24 @@ func (h *Handler) AdminUpdateOrderStatus(c *gin.Context) {
 	response.Success(c, nil)
 }
 
+// AdminRejectRefund POST /admin/orders/:order_no/refund/reject {"reason":"…"} 驳回买家退款申请(人工交付订单)。
+func (h *Handler) AdminRejectRefund(c *gin.Context) {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	no := c.Param("id")
+	if !validOrderNo(no) {
+		response.Error(c, errcode.ParamInvalid, "订单编号无效")
+		return
+	}
+	if err := h.svc.AdminRejectRefund(c.GetInt64("user_id"), no, req.Reason, c.ClientIP()); err != nil {
+		response.Error(c, ErrToCode(err), err.Error())
+		return
+	}
+	response.Success(c, nil)
+}
+
 // AdminUnfreezeOrder POST /admin/orders/:id/unfreeze {"wrong_freeze":bool}(托管订单, T-088)。
 func (h *Handler) AdminUnfreezeOrder(c *gin.Context) {
 	var req struct {
@@ -909,8 +929,15 @@ func productToJSON(p *Product) gin.H {
 }
 
 // productSplitOptionsJSON 可选卡数: 托管分卡商品为升序数组(未勾选取默认集合), 其他商品为 null(不可分卡)。
+// 当前可整机租用的卡数(max_free_per_node)不在集合内时一并列出, 否则只能整机出租的节点在下单页选不到。
 func productSplitOptionsJSON(p *Product) []int {
-	return p.SplitOptions()
+	opts := p.SplitOptions()
+	if opts == nil || p.MaxFreePerNode == nil || *p.MaxFreePerNode <= 0 || containsInt(opts, *p.MaxFreePerNode) {
+		return opts
+	}
+	out := append(append([]int{}, opts...), *p.MaxFreePerNode)
+	sort.Ints(out)
+	return out
 }
 
 // productPricesJSON 价格列表永不为 nil; 非零租商品为空数组(以顶层 pricing_mode/unit_price 为准)。

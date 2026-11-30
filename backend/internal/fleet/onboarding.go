@@ -98,7 +98,7 @@ func (s *Service) Onboarding(supplierID, nodeID int64) (*Onboarding, error) {
 			"Docker ≥ 24 + nvidia-container-toolkit, docker run --gpus 可用",
 			"管理账户须能执行 docker(docker 组或 root), 不要求 sudo; 注意 docker 组权限等同 root",
 			portReq,
-			"分卡出租要求 Docker 数据目录位于 xfs+pquota(--storage-opt size= 可用), 否则只能整机出租",
+			"当前仅支持整机出租: 买家一次租用一台节点的全部 GPU, 节点上有卡故障或被占用时该节点暂不可租",
 		},
 	}, nil
 }

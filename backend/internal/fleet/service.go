@@ -261,7 +261,7 @@ func (s *Service) RegisterManagedNode(supplierID int64, req scheduler.ManagedNod
 		return nil, errcode.Newf(errcode.ParamInvalid, "租约端口段非法: 须在 1024-65535 内、起止有序且不超过 %d 个端口", maxLeasePortSpan)
 	}
 	if end-start+1 < req.TotalCards+1 {
-		return nil, errcode.New(errcode.ParamInvalid, "租约端口段过小: 至少需要 卡数+1 个端口(含探活自检端口)")
+		return nil, errcode.New(errcode.ParamInvalid, "租约端口段过小: 至少需要 卡数+1 个端口")
 	}
 	if req.DiskPerCardGB < 0 || req.DiskPerCardGB > 100000 {
 		return nil, errcode.New(errcode.ParamInvalid, "disk_per_card_gb 非法")

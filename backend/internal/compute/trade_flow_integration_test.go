@@ -915,3 +915,72 @@ func TestSupplierOnboardApplyLifecycle(t *testing.T) {
 		t.Fatalf("已开通再提交应直接返回已开通: %v", again)
 	}
 }
+
+// 买家申请退款后运营可驳回(回到申请前阶段, 供给方结算不再被挂起); 交付后买家超期未确认由系统自动确认并分账。
+func TestRefundRejectAndAutoConfirmUnblockSettlement(t *testing.T) {
+	db := setupTradeDB(t)
+	seedTradeUsers(db)
+	db.MustExec(`INSERT INTO yeepay_merchants (user_id,request_no,merchant_no,application_status) VALUES (101,'NI101','10090001234','COMPLETED')`)
+	created := tradeRequest(t, tradeRouter(db, 101), "POST", "/api/v1/supplier/products", tradeProductInput(), 0)
+	id := int64(created.Data.(map[string]any)["id"].(float64))
+	tradeRequest(t, tradeRouter(db, 104), "POST", fmt.Sprintf("/api/v1/admin/audits/products/%d/approve", id), nil, 0)
+	placed := tradeRequest(t, tradeRouter(db, 102), "POST", "/api/v1/orders", map[string]any{"product_id": id, "quantity": 2, "duration": 3, "compliance_agreed": true, "compliance_version": "2026-09-06.1"}, 0)
+	no := placed.Data.(map[string]any)["order_no"].(string)
+	gateway := &testPaymentGateway{}
+	pay := payment.NewService(payment.NewRepository(db), db, gateway)
+	svc := compute.NewService(compute.NewRepository(db), db, strings.Repeat("12", 32))
+	checkout, err := pay.Pay(102, payment.PayReq{OrderNo: no, Channel: "wechat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sendPayNotify(t, pay, testCallback{TxID: checkout.TxID, OrderNo: no, Status: "success", Amount: 13800}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendClearNotify(t, pay, no, 13800); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.DeliverWithAccess(101, no, compute.DeliverInfo{IpAddress: "192.0.2.10"}, false); err != nil {
+		t.Fatal(err)
+	}
+	status := func() string {
+		o, err := svc.GetOrder(no)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o.Status
+	}
+
+	// 买家在待确认阶段申请退款 → 运营驳回 → 回到待确认。
+	if err := svc.RequestRefund(102, no); err != nil || status() != "refunding" {
+		t.Fatalf("refund request: %v status=%s", err, status())
+	}
+	admin := tradeRouter(db, 104)
+	tradeRequest(t, admin, "POST", "/api/v1/admin/orders/"+no+"/refund/reject", map[string]any{"reason": ""}, 40001)
+	tradeRequest(t, admin, "POST", "/api/v1/admin/orders/"+no+"/refund/reject", map[string]any{"reason": "资源已按约交付"}, 0)
+	if status() != "provisioning" {
+		t.Fatalf("驳回后应回到待确认: %s", status())
+	}
+	tradeRequest(t, admin, "POST", "/api/v1/admin/orders/"+no+"/refund/reject", map[string]any{"reason": "重复驳回"}, 40900)
+	var audits int
+	if err := db.Get(&audits, "SELECT COUNT(*) FROM audit_logs WHERE action='reject_refund'"); err != nil || audits != 1 {
+		t.Fatalf("驳回须留审计: %d %v", audits, err)
+	}
+
+	// 未超期不自动确认; 交付满 7 天后自动确认, 随后分账。
+	if n, err := svc.AutoConfirmDeliveries(); err != nil || n != 0 {
+		t.Fatalf("未超期不应自动确认: %d %v", n, err)
+	}
+	db.MustExec("UPDATE order_deliveries SET created_at = NOW() - INTERVAL 8 DAY")
+	if n, err := svc.AutoConfirmDeliveries(); err != nil || n != 1 || status() != "active" {
+		t.Fatalf("超期应自动确认: n=%d err=%v status=%s", n, err, status())
+	}
+	if n, _ := svc.AutoConfirmDeliveries(); n != 0 {
+		t.Fatal("自动确认必须幂等")
+	}
+	if err := pay.RunJobs(); err != nil {
+		t.Fatal(err)
+	}
+	if gateway.splitCount() != 1 {
+		t.Fatalf("确认后应分账: %d", gateway.splitCount())
+	}
+}
