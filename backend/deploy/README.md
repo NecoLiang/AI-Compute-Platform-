@@ -1,12 +1,14 @@
 # Backend deployment
 
 GitHub Actions builds `backend/`, transfers the tagged Docker image to
-`123.56.177.241`, smoke-tests a candidate, and switches
+the host in the repository Actions variable `DEPLOY_HOST`, smoke-tests a candidate, and switches
 `wanxiang-backend` with rollback on failure.
+
+Set `PUBLIC_API_BASE_URL` to the public API base URL, currently `https://omnisline.com/api/v1`. The production deployment links to its read-only `/auth/wechat/status` endpoint.
 
 Repository secrets required:
 
-- `DEPLOY_SSH_KEY`: private key for `root@123.56.177.241`.
+- `DEPLOY_SSH_KEY`: private key for `root` on the deployment host.
 - `DEPLOY_KNOWN_HOSTS`: pinned `known_hosts` entry for the server.
 
 The server owns `/opt/wanxiang/backend/.env`; Actions never replaces it.
