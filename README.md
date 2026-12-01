@@ -1,18 +1,56 @@
-# 算力撮合交易平台 + AI Token 工厂 —— 需求文档（v1 Web）
+# 万象硅芯 · 算力撮合平台 API
 
-> 状态：**第一阶段 · 需求设计中（待评审）**
-> 本阶段只产出「需求文档 + 需求模块」，**不做架构设计、不写代码**。评审确认后再进入架构设计阶段。
-> 文档语言：中文。所有相对日期已转为绝对日期。当前编写日期：2026-06-30。
+这是 OmniS 算力撮合平台的 Go 服务，为买家、供给方和运营工作台提供账户认证、算力商品、订单、交付与结算接口。服务使用 Gin、MySQL 和 Redis，与网站前端通过 HTTP 对接。
 
----
+[产品官网](https://omnisline.com) · [接口文档](docs/api/README.md) · [OpenAPI 规范](backend/api/swagger.yaml) · [前端仓库](https://github.com/omnis-developer/omnis-exchange-web)
 
-## 0. 一句话定位
+## 快速开始
+
+安装 Docker Compose v2。从仓库根目录进入 `backend/`，启动 API、MySQL 8 和 Redis，然后检查服务状态。
+
+```bash
+cd backend
+docker compose up -d --build --wait
+curl -fsS http://127.0.0.1:8080/health
+```
+
+服务就绪时返回 `code: 0` 和 `data.status: "ok"`。本地 API 基址为 `http://127.0.0.1:8080/api/v1`。Compose 使用本地开发配置，MySQL 在新数据卷初始化时执行挂载的迁移脚本。[开发 Compose 配置](backend/docker-compose.yml) · [开发配置](backend/config.docker.yaml)
+
+## 开发与验证
+
+### 接口联调
+
+生产 API 基址为 `https://omnisline.com/api/v1`。可以访问[只读的微信登录能力接口](https://omnisline.com/api/v1/auth/wechat/status)验证公网路由。商品和订单等受保护接口需要用户凭据。排查请求时同时检查 HTTP 状态、业务 `code` 和 `request_id`。[页面与接口对照](docs/api/page-api-map.md) · [Postman 集合](backend/api/postman_collection.json)
+
+### 测试
+
+本机运行 Go 测试时使用 [go.mod](backend/go.mod) 声明的工具链。在仓库根目录执行以下命令。
+
+```bash
+cd backend
+go test ./...
+```
+
+运行依赖 MySQL 或 Redis 的集成测试时，将 `TEST_MYSQL_DSN` 和 `TEST_REDIS_ADDR` 指向隔离的测试实例。部分测试会创建、清理测试库。CI 的服务配置见[后端工作流](.github/workflows/deploy-backend.yml)。
+
+## 项目文档
+
+- 服务入口装配路由与后台任务，市场、订单、支付和履约各有独立业务模块。[服务入口](backend/cmd/server/main.go) · [业务模块](backend/internal) · [数据库迁移](backend/migrations)
+- 联调时可按业务模块查接口契约，包括登录凭据、商品字段和订单状态。[API 索引](docs/api/README.md) · [系统架构](docs/16-架构设计.md) · [认证接口](docs/api/auth-api.md) · [撮合接口](docs/api/compute-api.md)
+- 生产发布先检查候选容器，再切换服务。托管节点使用的镜像通过单独的工作流构建和验证。[部署与回滚](backend/deploy/README.md) · [托管镜像工作流](.github/workflows/fleet-images.yml)
+
+### 历史需求与产品决策
+
+<details>
+<summary>展开 2026 年 6 月 30 日的 v1 需求与决策记录</summary>
+
+以下内容保留需求设计阶段的结论、章节索引和当时的下一步计划。当前运行方式和接口入口见上文。
+
+#### 0. 一句话定位
 
 一个**轻资产、无自有算力机房**的在线平台：以「算力现货挂牌撮合交易所」为核心，叠加「AI Token 工厂（独立 newapi）」「设备/机电/施工居间」「设备融资租赁（仅展示留资）」四类业务，靠撮合佣金、算力差价、Token 毛利、居间服务费盈利。
 
----
-
-## 1. 关键决策记录（来自 2026-06-30 与产品负责人确认）
+#### 1. 关键决策记录（来自 2026-06-30 与产品负责人确认）
 
 | # | 决策点 | 结论 | 影响 |
 |---|--------|------|------|
@@ -25,9 +63,7 @@
 
 > 决策可在评审时修订，修订后同步更新本表与对应章节。
 
----
-
-## 2. 文档结构与阅读顺序
+#### 2. 文档结构与阅读顺序
 
 建议按编号顺序阅读。**业务/老板视角**重点看 01、02、11、13；**开发视角**全量阅读。
 
@@ -51,7 +87,7 @@
 | [16-架构设计](docs/16-架构设计.md) | Go单体/模块边界/分层/DB ER/Redis/时序/部署 | 开发 |
 | [17-API接口设计](docs/17-API接口设计.md) | 全部接口契约(请求/响应/鉴权/错误码)，分10模块 | 前端+后端 |
 
-## 前端联调文档
+#### 前端联调文档
 
 | 模块 | 文档 | API 数 |
 |------|------|:--:|
@@ -63,9 +99,7 @@
 | 区块链 | [docs/api/blockchain-api.md](docs/api/blockchain-api.md) | 2 |
 | **导入工具** | [OpenAPI Spec](backend/api/swagger.yaml) · [Postman Collection](backend/api/postman_collection.json) | — |
 
----
-
-## 研发文档
+#### 研发文档
 
 | 文件 | 内容 | 读者 |
 |------|------|------|
@@ -73,9 +107,7 @@
 | [UI-UX设计需求说明书](UI-UX设计需求说明书.md) | 站点地图/页面拆解/组件/状态/旅程 | 设计师 |
 | [wireframe.html](wireframe.html) | 可点击HTML线框稿（浏览器打开） | 设计师 |
 
----
-
-## 3. 需求模块总览（一张图看全）
+#### 3. 需求模块总览（一张图看全）
 
 ```
 平台
@@ -97,9 +129,7 @@
 └── H. 非功能 / 合规 / 版权          ── docs/10-12
 ```
 
----
-
-## 4. 重大风险速览（详见第11、12章）
+#### 4. 重大风险速览（详见第11、12章）
 
 | 等级 | 风险 | 一句话结论 |
 |------|------|-----------|
@@ -113,10 +143,10 @@
 
 > ⚠️ **合规与上线节奏强相关**：v1 可以"先开发、后取证"，但**线上真实成交/收款必须在 EDI+等保+支付进件齐备后开闸**。建议设计「展示+撮合可先上线，交易开关受合规状态控制」的灰度策略，详见第13章。
 
----
-
-## 5. 下一步
+#### 5. 下一步
 
 1. 评审本需求文档，逐章批注（尤其 [第13章开放问题](docs/13-开放问题-里程碑-交付计划.md)）。
 2. 确认开放问题、冻结 v1 范围。
 3. 进入**架构设计阶段**（技术选型、系统拆分、数据模型、接口设计、部署方案）。
+
+</details>
