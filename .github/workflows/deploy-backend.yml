@@ -72,7 +72,11 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    environment: production
+    environment:
+      name: production
+      url: ${{ vars.PUBLIC_API_BASE_URL }}/auth/wechat/status
+    env:
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
 
     steps:
       - uses: actions/checkout@v7
@@ -86,6 +90,7 @@ jobs:
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
           set -eu
+          test -n "$DEPLOY_HOST"
           test -n "$DEPLOY_SSH_KEY"
           test -n "$DEPLOY_KNOWN_HOSTS"
           install -d -m 700 ~/.ssh
@@ -98,17 +103,17 @@ jobs:
         run: |
           set -euo pipefail
           ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-            root@123.56.177.241 \
+            "root@$DEPLOY_HOST" \
             'install -d -m 700 /opt/wanxiang/backend && test -s /opt/wanxiang/backend/.env'
           scp -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             backend/deploy/compose.yml backend/deploy/deploy.sh \
-            root@123.56.177.241:/opt/wanxiang/backend/
+            "root@$DEPLOY_HOST:/opt/wanxiang/backend/"
           docker save "wanxiang-backend:${GITHUB_SHA}" | gzip -1 | \
             ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-              root@123.56.177.241 'gzip -d | docker load'
+              "root@$DEPLOY_HOST" 'gzip -d | docker load'
 
       - name: Deploy and verify
         run: |
           ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-            root@123.56.177.241 \
+            "root@$DEPLOY_HOST" \
             "chmod 700 /opt/wanxiang/backend/deploy.sh && /opt/wanxiang/backend/deploy.sh '${GITHUB_SHA}'"

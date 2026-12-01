@@ -29,5 +29,5 @@ COPY --from=build /out/accessgw /usr/local/bin/accessgw
 USER 10022:10022
 EXPOSE 2222
 ENTRYPOINT ["/usr/local/bin/sshpiperd"]
-LABEL org.opencontainers.image.source="https://github.com/NecoLiang/AI-Compute-Platform-" \
+LABEL org.opencontainers.image.source="https://github.com/omnis-developer/omnis-exchange-api" \
       org.opencontainers.image.description="omnisline access gateway (sshpiperd v1.6.1 + omnis-accessgw plugin)"

@@ -34,5 +34,5 @@ RUN ! ldd /usr/local/bin/omnis-bench | grep 'not found' \
 # 命令模板直接把命令接在镜像名之后(无 --entrypoint), 镜像不能带会改写参数或打印横幅的入口脚本。
 ENTRYPOINT []
 CMD ["/bin/sh"]
-LABEL org.opencontainers.image.source="https://github.com/NecoLiang/AI-Compute-Platform-" \
+LABEL org.opencontainers.image.source="https://github.com/omnis-developer/omnis-exchange-api" \
       org.opencontainers.image.description="omnisline fleet probe image (python3 + cuBLAS bench + iptables)"
