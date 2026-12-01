@@ -27,5 +27,5 @@ RUN apt-get update \
 WORKDIR /root/workspace
 ENTRYPOINT []
 CMD ["/bin/sh"]
-LABEL org.opencontainers.image.source="https://github.com/NecoLiang/AI-Compute-Platform-" \
+LABEL org.opencontainers.image.source="https://github.com/omnis-developer/omnis-exchange-api" \
       org.opencontainers.image.description="omnisline fleet lease base image (CUDA 12.8 + Python 3 + openssh-server)"
